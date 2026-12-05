@@ -7,13 +7,14 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QSize, Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QFrame,
                                QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                                QPushButton, QScrollArea, QSizePolicy, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
-from . import APP_NAME, APP_VERSION, catalog, devices, theme
+from . import APP_NAME, APP_VERSION, GITHUB_REPO, catalog, devices, theme
 from .theme import G
 from .widgets import DropZone, FlowLayout, HoverCard, badge, h_line
 
@@ -445,6 +446,13 @@ class ToolsPage(QWidget):
     infoRequested = Signal()
     eraseRequested = Signal()
     backupRequested = Signal(str)
+    checkUpdatesRequested = Signal()
+
+    def set_update_status(self, text: str, kind: str = "muted", checking: bool = False):
+        colors = {"muted": theme.TEXT_FAINT, "ok": theme.SUCCESS, "new": theme.ACCENT, "error": theme.WARNING}
+        self.update_lbl.setText(text)
+        self.update_lbl.setStyleSheet(f"color:{colors.get(kind, theme.TEXT_FAINT)}; font-size:9pt;")
+        self.update_btn.setEnabled(not checking)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -453,7 +461,8 @@ class ToolsPage(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(28, 24, 28, 0)
         root.setSpacing(16)
-        root.addLayout(page_header("Tools", "Inspect, erase and back up the device on the selected port."))
+        root.addLayout(page_header("Tools", "Inspect, erase and back up the device on the selected port, "
+                                   "and keep the app up to date."))
 
         inner = QWidget()
         grid = QGridLayout(inner)
@@ -518,13 +527,36 @@ class ToolsPage(QWidget):
         cc.lay.addLayout(row)
         grid.addWidget(cc, 1, 1)
 
+        # updates
+        uc = ToolCard(G.UPDATE, "Updates",
+                      f"You're running version {APP_VERSION}. New versions are published on GitHub.")
+        self.update_lbl = QLabel("Not checked yet")
+        self.update_lbl.setObjectName("Faint")
+        self.update_lbl.setWordWrap(True)
+        uc.lay.addWidget(self.update_lbl)
+        self.auto_update = QCheckBox("Check automatically at startup")
+        uc.lay.addWidget(self.auto_update)
+        uc.lay.addStretch(1)
+        self.update_btn = QPushButton("  Check for updates")
+        self.update_btn.setIcon(theme.glyph_icon(G.UPDATE, theme.TEXT, 14))
+        self.update_btn.clicked.connect(self.checkUpdatesRequested)
+        uc.lay.addWidget(self.update_btn, 0, Qt.AlignLeft)
+        grid.addWidget(uc, 2, 0)
+
         # about
         import esptool
         ac = ToolCard(G.INFO, f"About {APP_NAME}",
                       f"Version {APP_VERSION}  •  esptool {esptool.__version__}\n"
                       "An independent tool, not affiliated with or endorsed by M5Stack. "
                       "The firmware catalog is provided by M5Stack; each firmware belongs to its author.")
-        grid.addWidget(ac, 2, 0, 1, 2)
+        src = QPushButton("  Source code on GitHub")
+        src.setObjectName("Ghost")
+        src.setIcon(theme.glyph_icon(G.LINK, theme.TEXT_MUTED, 14))
+        src.setCursor(Qt.PointingHandCursor)
+        src.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(f"https://github.com/{GITHUB_REPO}")))
+        ac.lay.addStretch(1)
+        ac.lay.addWidget(src, 0, Qt.AlignLeft)
+        grid.addWidget(ac, 2, 1)
         grid.setColumnStretch(0, 1)
         grid.setColumnStretch(1, 1)
         grid.setRowStretch(3, 1)

@@ -4,16 +4,17 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QSettings, QSize, Qt, QTimer
-from PySide6.QtGui import QFont, QGuiApplication, QKeySequence, QPixmap, QShortcut
+from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QSettings, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QFont, QGuiApplication, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout,
                                QLabel, QMainWindow, QPlainTextEdit, QPushButton, QToolButton,
                                QVBoxLayout, QWidget)
 
-from . import APP_NAME, APP_VERSION, ORG_NAME, catalog, devices, flasher, theme
+from . import APP_NAME, APP_VERSION, ORG_NAME, catalog, devices, flasher, theme, updates
 from .catalog import Firmware, FirmwareVersion
 from .flasher import EsptoolJob, PortInfo
 from .library import LibraryPage
+from .monitor import MonitorPage
 from .pages import CustomPage, DevicesPage, ToolsPage, parse_info
 from .theme import G
 from .widgets import (AnimatedProgressBar, AnimatedStack, Collapsible, NavRail, Task, ToastHost,
@@ -275,6 +276,54 @@ class ConnectionBar(QFrame):
 
 
 # ============================================================================
+# update banner
+# ============================================================================
+class UpdateBanner(QFrame):
+    skipRequested = Signal(str)
+    closeRequested = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.release: updates.Release | None = None
+        self.setFixedHeight(52)
+        self.setStyleSheet(
+            f"UpdateBanner{{background:#142038; border-bottom:1px solid #24375C;}}"
+            "QLabel{background:transparent;}")
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(24, 8, 14, 8)
+        lay.setSpacing(10)
+        ic = QLabel()
+        ic.setPixmap(theme.glyph_pixmap(G.UPDATE, "#9DBBFF", 16))
+        lay.addWidget(ic)
+        self.text = QLabel()
+        lay.addWidget(self.text, 1)
+        notes = QPushButton("What's new")
+        notes.setObjectName("Ghost")
+        notes.setCursor(Qt.PointingHandCursor)
+        notes.clicked.connect(lambda: self.release and QDesktopServices.openUrl(QUrl(self.release.url)))
+        skip = QPushButton("Skip this version")
+        skip.setObjectName("Ghost")
+        skip.setCursor(Qt.PointingHandCursor)
+        skip.clicked.connect(lambda: self.release and self.skipRequested.emit(self.release.version))
+        dl = QPushButton("  Download")
+        dl.setObjectName("Primary")
+        dl.setIcon(theme.glyph_icon(G.DOWNLOAD, "#FFFFFF", 13))
+        dl.setCursor(Qt.PointingHandCursor)
+        dl.clicked.connect(lambda: self.release and QDesktopServices.openUrl(QUrl(self.release.download_url)))
+        close = QToolButton()
+        close.setIcon(theme.glyph_icon(G.CLOSE, theme.TEXT_MUTED, 11))
+        close.setToolTip("Dismiss")
+        close.clicked.connect(self.closeRequested)
+        for w in (notes, skip, dl, close):
+            lay.addWidget(w)
+
+    def set_release(self, rel: updates.Release):
+        self.release = rel
+        self.text.setText(f"<b>{APP_NAME} {rel.version}</b> is available "
+                          f"<span style='color:{theme.TEXT_MUTED}'>(you have {APP_VERSION})</span>")
+
+
+# ============================================================================
 # main window
 # ============================================================================
 class MainWindow(QMainWindow):
@@ -321,6 +370,7 @@ class MainWindow(QMainWindow):
         self.nav.addSpacing(22)
         self.nav.addItem(G.LIBRARY, "Firmware library")
         self.nav.addItem(G.FLASH, "Custom .bin")
+        self.nav.addItem(G.MONITOR, "Serial monitor")
         self.nav.addItem(G.DEVICES, "Devices")
         self.nav.addItem(G.TOOLS, "Tools")
         self.nav.addStretch()
@@ -335,12 +385,16 @@ class MainWindow(QMainWindow):
         rv = QVBoxLayout(right)
         rv.setContentsMargins(0, 0, 0, 0)
         rv.setSpacing(0)
+        self.banner = UpdateBanner()
+        self.banner_panel = Collapsible(self.banner, 52)
+        rv.addWidget(self.banner_panel)
         self.stack = AnimatedStack()
         self.library = LibraryPage()
         self.custom = CustomPage()
+        self.monitor = MonitorPage(self.current_port)
         self.devices = DevicesPage()
         self.tools = ToolsPage()
-        for p in (self.library, self.custom, self.devices, self.tools):
+        for p in (self.library, self.custom, self.monitor, self.devices, self.tools):
             self.stack.addWidget(p)
         rv.addWidget(self.stack, 1)
 
@@ -401,10 +455,15 @@ class MainWindow(QMainWindow):
         self.tools.infoRequested.connect(self.read_info)
         self.tools.eraseRequested.connect(self.erase_flash)
         self.tools.backupRequested.connect(self.backup_flash)
+        self.tools.checkUpdatesRequested.connect(lambda: self.check_updates(silent=False))
+        self.tools.auto_update.toggled.connect(lambda v: self.settings.setValue("autoUpdate", v))
+        self.monitor.message.connect(lambda t, k: self.toasts.show(t, k))
+        self.banner.closeRequested.connect(lambda: self.banner_panel.setOpen(False))
+        self.banner.skipRequested.connect(self._skip_version)
 
         QShortcut(QKeySequence("Ctrl+F"), self, activated=self._focus_search)
         QShortcut(QKeySequence("Escape"), self, activated=self.library.close_drawer)
-        for i in range(4):
+        for i in range(5):
             QShortcut(QKeySequence(f"Ctrl+{i + 1}"), self, activated=lambda i=i: self.nav.setCurrent(i))
         QShortcut(QKeySequence("Ctrl+`"), self, activated=lambda: self.bar.console_btn.toggle())
 
@@ -417,6 +476,8 @@ class MainWindow(QMainWindow):
         self.port_timer.timeout.connect(self.scan_ports)
         self.port_timer.start()
         QTimer.singleShot(50, self.library.load)
+        if self.tools.auto_update.isChecked():
+            QTimer.singleShot(2500, lambda: self.check_updates(silent=True))
 
     # ------------------------------------------------------------------ settings
     def _restore(self):
@@ -434,6 +495,14 @@ class MainWindow(QMainWindow):
         else:
             self.bar.set_baud(921600)
         self._saved_port = self.settings.value("port")
+        auto = self.settings.value("autoUpdate", True)
+        self.tools.auto_update.setChecked(auto in (True, "true", "1", 1))
+        self.monitor.after_burn.setChecked(self.settings.value("monitorAfterBurn", False) in (True, "true"))
+        mb = self.settings.value("monitorBaud")
+        if mb:
+            i = self.monitor.baud.findData(int(mb))
+            if i >= 0:
+                self.monitor.baud.setCurrentIndex(i)
 
     def closeEvent(self, e):
         if self.busy:
@@ -444,6 +513,9 @@ class MainWindow(QMainWindow):
                 e.ignore()
                 return
             self.cancel()
+        self.monitor.close_port()
+        self.settings.setValue("monitorAfterBurn", self.monitor.after_burn.isChecked())
+        self.settings.setValue("monitorBaud", self.monitor.baud.currentData())
         self.settings.setValue("geometry", self.saveGeometry())
         self.settings.setValue("device", self.bar.device.currentData())
         self.settings.setValue("baud", self.bar.baud_value())
@@ -495,6 +567,8 @@ class MainWindow(QMainWindow):
             self.toasts.show(f"{cur.device} was disconnected.", "warning")
 
     def current_port(self) -> PortInfo | None:
+        if not hasattr(self, "bar"):
+            return None
         dev = self.bar.port.currentData()
         return next((p for p in (self.ports or []) if p.device == dev), None)
 
@@ -502,6 +576,10 @@ class MainWindow(QMainWindow):
         ok = self.current_port() is not None
         self.custom.set_port_ok(ok)
         self.tools.set_port_ok(ok)
+        p = self.current_port()
+        if self.monitor.is_open() and (p is None or p.device != self.monitor.serial.portName()):
+            self.monitor.close_port("Port changed")
+        self.monitor.set_port_available(ok)
         if not self.busy:
             p = self.current_port()
             self.bar.stage.setText(f"Ready  •  {p.device}" if p else "Connect your M5Stack via USB")
@@ -552,6 +630,7 @@ class MainWindow(QMainWindow):
         self.library.set_busy(busy)
         self.custom.set_busy(busy)
         self.tools.set_busy(busy)
+        self.monitor.set_busy(busy)
         if busy:
             self.bar.bar.setState("")
             self.bar.bar.setPercent(0, animate=False)
@@ -652,7 +731,7 @@ class MainWindow(QMainWindow):
             return
         steps = flasher.write_steps(port.device, self.bar.baud_value(), chip, images, erase)
         self.run_job(steps, on_ok=lambda job: self._write_ok(label),
-                     ok_text=f"Burned {label}")
+                     ok_text=f"Burned {label}", write=True)
 
     def _write_ok(self, label: str):
         self.toasts.show(f"{label} burned successfully. The device is restarting.", "success", 5000)
@@ -694,9 +773,13 @@ class MainWindow(QMainWindow):
                      on_ok=lambda job: self.toasts.show(f"Backup saved to {dest}", "success", 5000),
                      ok_text="Backup complete")
 
-    def run_job(self, steps, on_ok, ok_text: str):
+    def run_job(self, steps, on_ok, ok_text: str, write: bool = False):
         if self.busy:
             return
+        # the serial port can only be used by one program at a time
+        resume_monitor = self.monitor.is_open()
+        if resume_monitor:
+            self.monitor.close_port("Paused while the device is being flashed")
         self.set_busy(True)
         job = EsptoolJob(steps, self)
         self.job = job
@@ -720,10 +803,54 @@ class MainWindow(QMainWindow):
                 if not cancelled and not self.console_panel.isOpen():
                     self.bar.console_btn.setChecked(True)
             QTimer.singleShot(300, self.scan_ports)
+            if resume_monitor or (ok and write and self.monitor.after_burn.isChecked()):
+                # give the board (and USB-JTAG ports that re-enumerate) time to come back
+                QTimer.singleShot(1200, self._reopen_monitor)
             job.deleteLater()
 
         job.finished.connect(done)
         job.start()
+
+    def _reopen_monitor(self, attempt: int = 0):
+        if self.busy or self.monitor.is_open():
+            return
+        self.scan_ports()
+        if self.monitor.open_port():
+            if self.stack.currentWidget() is not self.monitor:
+                self.toasts.show("Serial monitor connected.", "info", 2200)
+        elif attempt < 4:
+            QTimer.singleShot(800, lambda: self._reopen_monitor(attempt + 1))
+
+    # ------------------------------------------------------------------ updates
+    def check_updates(self, silent: bool):
+        self.tools.set_update_status("Checking GitHub for a newer version…", checking=True)
+        t = Task(updates.fetch_latest)
+
+        def ok(rel: updates.Release):
+            if rel.version and updates.is_newer(rel.version):
+                self.tools.set_update_status(f"Version {rel.version} is available.", "new")
+                skipped = self.settings.value("skipVersion")
+                if not silent or skipped != rel.version:
+                    self.banner.set_release(rel)
+                    self.banner_panel.setOpen(True)
+            else:
+                self.tools.set_update_status(f"You're up to date. Latest release: {rel.version or APP_VERSION}.", "ok")
+                if not silent:
+                    self.toasts.show(f"You're running the latest version ({APP_VERSION}).", "success", 2800)
+
+        def err(msg: str):
+            self.tools.set_update_status(f"Couldn't check for updates: {msg}", "error")
+            if not silent:
+                self.toasts.show("Couldn't reach GitHub to check for updates.", "warning")
+
+        t.signals.result.connect(ok)
+        t.signals.error.connect(err)
+        t.start()
+
+    def _skip_version(self, version: str):
+        self.settings.setValue("skipVersion", version)
+        self.banner_panel.setOpen(False)
+        self.toasts.show(f"Version {version} skipped. You can still update from Tools.", "info", 3000)
 
 
 # ============================================================================

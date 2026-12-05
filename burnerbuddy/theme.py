@@ -73,6 +73,11 @@ class G:
     FILE = ""
 
 
+G.SEND = ""
+G.MONITOR = ""
+G.UPDATE = ""
+
+
 @lru_cache(maxsize=256)
 def glyph_pixmap(glyph: str, color: str = TEXT, size: int = 16, dpr: float = 2.0) -> QPixmap:
     px = QPixmap(int(size * dpr), int(size * dpr))
