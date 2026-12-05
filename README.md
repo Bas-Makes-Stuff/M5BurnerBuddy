@@ -28,7 +28,7 @@
 
 ## Download
 
-Get `M5BurnerBuddy.exe` from the [Releases](../../releases) page. It is a single standalone file for Windows 10/11 (64-bit); nothing needs to be installed.
+Get `M5BurnerBuddy.exe` from the [Releases](../../releases/latest) page. It is a single standalone file for Windows 10/11 (64-bit); nothing needs to be installed. See [CHANGELOG.md](CHANGELOG.md) for what changed in each version.
 
 > **Antivirus note:** the exe is built with PyInstaller and is not code-signed, so some antivirus products may flag it as a false positive. You can always build it yourself from source (below).
 
