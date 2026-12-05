@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# PyInstaller output (the .exe is published as a GitHub Release asset)
+build/
+build_release/
+dist/
+release/
+*.spec
+
+# OS / editor
+Thumbs.db
+.DS_Store
+.vscode/
+.idea/
